@@ -1,0 +1,11 @@
+id: "@win10-workbench/aurora-glass"
+metadata:
+  displayName: Aurora Glass
+  description: Graphite surfaces with an accent that follows Windows personalization.
+  tags:
+    - dark
+    - toolbar
+    - dock
+styles:
+  "@seelen/fancy-toolbar": !include styles/toolbar.css
+  "@seelen/weg": !include styles/dock.css
