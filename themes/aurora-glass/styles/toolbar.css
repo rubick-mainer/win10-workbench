@@ -1,0 +1,14 @@
+.ft-bar {
+  background: linear-gradient(100deg, #121b2ded, #182034e6);
+  color: #eef4ff;
+  border-bottom: 1px solid #d3e2ff26;
+}
+
+.ft-bar-item {
+  border-radius: 8px;
+}
+
+.ft-bar-item.ft-bar-item-clickable:hover {
+  background: color-mix(in srgb, var(--system-accent-color, #78c9db) 28%, #242d42);
+  color: #fff;
+}
