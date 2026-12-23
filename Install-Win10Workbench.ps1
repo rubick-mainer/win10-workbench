@@ -1,11 +1,12 @@
 #Requires -Version 5.1
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('Preview', 'Apply', 'Restore', 'Audit', 'Repair')]
+    [ValidateSet('Preview', 'Apply', 'Restore', 'Audit', 'Repair', 'InstallBlur', 'RemoveBlur')]
     [string]$Mode = 'Preview',
     [ValidateSet('Midnight', 'Workshop', 'Classic', 'Aurora')]
     [string]$Profile = 'Workshop',
-    [switch]$ThemeOnly
+    [switch]$ThemeOnly,
+    [switch]$SkipExplorerBlur
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,6 +30,124 @@ if ($Profile -eq 'Classic') {
     $settings[0].Value = 1
     $settings[1].Value = 1
     $settings[2].Value = 0
+}
+
+function Invoke-ExplorerBlur {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([ValidateSet('InstallBlur', 'RemoveBlur')][string]$Action)
+
+    if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+        if ($env:PROCESSOR_ARCHITEW6432 -eq 'AMD64') {
+            throw 'Open 64-bit Windows PowerShell for ExplorerBlurMica.'
+        }
+        Write-Warning 'ExplorerBlurMica 2.1.0 is x64 only. Skipping this extension.'
+        return
+    }
+
+    $folder = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Win10Workbench\ExplorerBlurMica-2.1.0'
+    $dll = Join-Path $folder 'ExplorerBlurMica.dll'
+    $config = Join-Path $folder 'config.ini'
+    $server = 'HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{887D3A6A-502E-4AF5-9CE6-D515E12AFE89}\InProcServer32'
+    $registered = [Microsoft.Win32.Registry]::GetValue($server, '', $null)
+    $remove = $Action -eq 'RemoveBlur'
+    if ($registered -and $registered -ne $dll) {
+        Write-Warning "Another ExplorerBlurMica installation is registered at $registered. Skipping."
+        return
+    }
+    if ($remove -and -not $registered) {
+        Write-Output 'Workbench ExplorerBlurMica is already disabled.'
+        return
+    }
+    if (-not $PSCmdlet.ShouldProcess($folder, "$Action for all users")) { return }
+
+    $dllHash = '36b44444fc8ae1c4fdc3a80cdc6b0c0a04cc843984189c17dadf964bcaa9f052'
+    if (Test-Path -LiteralPath $dll -PathType Leaf) {
+        if ((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne $dllHash) {
+            throw "Unexpected ExplorerBlurMica DLL at $dll. Check the existing installation."
+        }
+        if ($registered -and -not $remove -and (Test-Path -LiteralPath $config -PathType Leaf)) {
+            Write-Output 'ExplorerBlurMica 2.1.0 is already registered.'
+            return
+        }
+    }
+
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        $arguments = '-NoProfile -File "{0}" -Mode {1}' -f $PSCommandPath, $Action
+        $hostName = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
+        $shell = Join-Path $PSHOME $hostName
+        $child = Start-Process -FilePath $shell -ArgumentList $arguments -Verb RunAs -Wait -PassThru
+        if ($child.ExitCode -ne 0) { throw "ExplorerBlurMica failed. Run this script as administrator with -Mode $Action for details." }
+        Write-Output 'Reopen File Explorer windows to refresh the effect.'
+        return
+    }
+
+    [IO.Directory]::CreateDirectory($folder) | Out-Null
+    $lock = [IO.File]::Open((Join-Path $folder 'install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        $current = [Microsoft.Win32.Registry]::GetValue($server, '', $null)
+        if ($current -ne $registered) { throw 'ExplorerBlurMica registration changed during setup. Retry.' }
+        if (-not $remove) {
+            if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
+                $url = 'https://github.com/Maplespe/ExplorerBlurMica/releases/download/2.1.0/Release_x64.zip'
+                $archiveHash = '71f678c2356a11a18f9b1e3935d64e035c4f3db71ecf76ff3d27878694f358d5'
+                $archive = Join-Path $folder 'Release_x64.zip'
+                try {
+                    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive -TimeoutSec 120
+                    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $archiveHash) {
+                        throw 'ExplorerBlurMica archive SHA-256 mismatch.'
+                    }
+                    Add-Type -AssemblyName System.IO.Compression.FileSystem
+                    $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+                    try {
+                        $entry = $zip.GetEntry('Release/ExplorerBlurMica.dll')
+                        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, "$dll.tmp", $true)
+                    }
+                    finally { $zip.Dispose() }
+                    [IO.File]::Move("$dll.tmp", $dll)
+                }
+                finally {
+                    Remove-Item -LiteralPath $archive, "$dll.tmp" -ErrorAction SilentlyContinue
+                }
+            }
+
+            if (-not (Test-Path -LiteralPath $config)) {
+                $ini = @'
+[config]
+effect=1
+clearAddress=true
+clearBarBg=true
+clearWinUIBg=false
+showLine=true
+[light]
+r=222
+g=222
+b=222
+a=200
+[dark]
+r=16
+g=18
+b=22
+a=185
+'@
+                [IO.File]::WriteAllText("$config.tmp", $ini, [Text.Encoding]::ASCII)
+                [IO.File]::Move("$config.tmp", $config)
+            }
+        }
+
+        if ((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne $dllHash) {
+            throw 'ExplorerBlurMica DLL SHA-256 mismatch.'
+        }
+        $flags = if ($remove) { '/s /u' } else { '/s' }
+        $process = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'regsvr32.exe') -ArgumentList "$flags `"$dll`"" -Wait -PassThru
+        $current = [Microsoft.Win32.Registry]::GetValue($server, '', $null)
+        if ($process.ExitCode -ne 0 -or ($remove -and $current) -or (-not $remove -and $current -ne $dll)) {
+            throw "ExplorerBlurMica registration check failed (exit $($process.ExitCode))."
+        }
+        Write-Output 'Reopen File Explorer windows to refresh the effect.'
+    }
+    finally { $lock.Dispose() }
 }
 
 function Install-AuroraTheme {
@@ -89,7 +208,10 @@ if ($Mode -eq 'Preview') {
     $settings | ForEach-Object { Write-Output ("HKCU\{0}\{1} => {2}" -f $_.Path, $_.Name, $_.Value) }
     if (-not $ThemeOnly) {
         $packages[$Profile] | ForEach-Object { Write-Output "WinGet: $_" }
-        if ($Profile -eq 'Aurora') { Write-Output 'Seelen: install and activate Aurora Glass.' }
+        if ($Profile -eq 'Aurora') {
+            Write-Output 'Seelen: install and activate Aurora Glass.'
+            if (-not $SkipExplorerBlur) { Write-Output 'ExplorerBlurMica 2.1.0: Acrylic for Explorer (x64 only, all users, UAC).' }
+        }
     }
     return
 }
@@ -98,6 +220,11 @@ if ($env:OS -ne 'Windows_NT') { throw 'Windows 10 22H2 is required.' }
 $os = Get-CimInstance -ClassName Win32_OperatingSystem
 if ($os.ProductType -ne 1 -or $os.BuildNumber -ne '19045') {
     throw "Windows 10 22H2 client build 19045 is required. Detected: $($os.Caption) / $($os.BuildNumber)"
+}
+
+if ($Mode -in @('InstallBlur', 'RemoveBlur')) {
+    Invoke-ExplorerBlur -Action $Mode
+    return
 }
 
 if ($Mode -eq 'Audit') {
@@ -220,7 +347,16 @@ try {
         }
     }
     if ($failed) { throw "WinGet packages to check: $($failed -join ', '). Rerun Apply after resolving installer errors." }
-    if ($Profile -eq 'Aurora') { Install-AuroraTheme }
+    if ($Profile -eq 'Aurora') {
+        $componentErrors = [System.Collections.Generic.List[string]]::new()
+        if (-not $SkipExplorerBlur) {
+            try { Invoke-ExplorerBlur -Action InstallBlur }
+            catch { $componentErrors.Add("ExplorerBlurMica: $($_.Exception.Message)") }
+        }
+        try { Install-AuroraTheme }
+        catch { $componentErrors.Add("Seelen: $($_.Exception.Message)") }
+        if ($componentErrors.Count) { throw ($componentErrors -join [Environment]::NewLine) }
+    }
 }
 finally {
     $stateLock.Dispose()

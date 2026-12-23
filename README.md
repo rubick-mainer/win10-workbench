@@ -4,7 +4,7 @@
 
 | Профиль | Оформление | Программы через WinGet |
 | --- | --- | --- |
-| Aurora | Тёмное оформление Windows и Seelen UI. Верхняя панель и нижний док после настройки. | Seelen UI, Terminal, 7-Zip |
+| Aurora | Тёмная тема Seelen UI и эффект Acrylic в Проводнике на x64. | Seelen UI, Terminal, 7-Zip |
 | Workshop | Тёмные окна и панель задач, прозрачность, расширения файлов, «Этот компьютер» при открытии Проводника | Terminal, PowerToys, 7-Zip, Everything, Notepad++ |
 | Midnight | Тёмное оформление с теми же настройками Проводника | Terminal, 7-Zip |
 | Classic | Светлые окна и панель задач без прозрачности, расширения файлов, «Этот компьютер» | Open-Shell, 7-Zip, Notepad++ |
@@ -34,6 +34,18 @@ Ryoku объединяет панель, док, виджеты и лаунче�
 Скрипт копирует тему в профиль текущего пользователя, запускает Seelen UI при необходимости и активирует Aurora Glass через `slu resource load theme`. Верхняя панель прозрачная между отдельными тёмными блоками. Если верхняя панель или компактный док отключены в вашей конфигурации, включите их в Seelen. Для запуска Seelen нужны Edge и WebView2 Runtime.
 
 Для отката отключите Aurora Glass в настройках Seelen и запустите Restore для настроек Windows.
+
+### ExplorerBlurMica для Windows 10 22H2 x64
+
+При установке Aurora скрипт скачивает [ExplorerBlurMica 2.1.0 от Maplespe](https://github.com/Maplespe/ExplorerBlurMica/releases/tag/2.1.0), проверяет SHA-256 архива и DLL и регистрирует расширение Проводника для всех пользователей. Подтвердите запрос UAC и заново откройте окна Проводника. В тёмном режиме используется графитовый фон Acrylic. На ARM64 этот шаг пропускается. Для установки Aurora без расширения добавьте `-SkipExplorerBlur`.
+
+Если Aurora уже установлена, достаточно скачать [Install-Aurora.ps1 из релиза](https://github.com/rubick-mainer/win10-workbench/releases/latest) и выполнить из папки загрузки одну команду в 64-разрядном PowerShell.
+
+```powershell
+.\Install-Aurora.ps1 -Mode InstallBlur
+```
+
+Команда `.\Install-Aurora.ps1 -Mode RemoveBlur` отключает расширение Workbench для всех пользователей. Файлы остаются в `%ProgramFiles%\Win10Workbench\ExplorerBlurMica-2.1.0` для повторного включения. Оба режима есть и у `Install-Win10Workbench.ps1`. Режим `Restore` относится к настройкам Windows текущего пользователя. Если Проводник аварийно завершается, удерживайте Esc при его открытии и выполните `-Mode RemoveBlur`.
 
 | Альтернатива | Когда подходит |
 | --- | --- |
