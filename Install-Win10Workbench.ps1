@@ -1,12 +1,13 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('Preview', 'Apply', 'Restore', 'Audit', 'Repair', 'InstallBlur', 'RemoveBlur')]
+    [ValidateSet('Preview', 'Apply', 'Restore', 'Audit', 'Repair', 'InstallBlur', 'RemoveBlur', 'InstallWidgets', 'HideWidgets')]
     [string]$Mode = 'Preview',
     [ValidateSet('Midnight', 'Workshop', 'Classic', 'Aurora')]
     [string]$Profile = 'Workshop',
     [switch]$ThemeOnly,
-    [switch]$SkipExplorerBlur
+    [switch]$SkipExplorerBlur,
+    [switch]$SkipWidgets
 )
 
 $ErrorActionPreference = 'Stop'
@@ -203,6 +204,338 @@ function Install-AuroraTheme {
     throw "Seelen UI did not confirm Aurora Glass activation. $($result -join ' ')"
 }
 
+function Get-AuroraWidgets {
+    # Default* options set the initial layout only. Rainmeter owns later moves.
+    $card = @'
+[Rainmeter]
+Update=1000
+AccurateText=1
+SkinWidth=276
+SkinHeight={Height}
+DefaultWindowX=300R
+DefaultWindowY={Top}
+DefaultAlwaysOnTop=-1
+DefaultSavePosition=1
+
+[Variables]
+Ice=120,201,219
+Lilac=181,170,255
+Muted=169,180,197
+
+[Label]
+FontFace=Segoe UI
+FontSize=10
+FontColor=238,244,255
+AntiAlias=1
+
+[Panel]
+Meter=Shape
+Shape=Rectangle 1,1,274,({Height}-2),16 | Fill Color 16,18,22,228 | Stroke Color 255,255,255,28 | StrokeWidth 1
+
+'@
+    $clock = @'
+[TimeNow]
+Measure=Time
+Format=%H:%M
+
+[Day]
+Measure=Time
+Format=%A, %d.%m
+FormatLocale=ru-RU
+
+[Seconds]
+Measure=Time
+Format=%S
+
+[Hours]
+Meter=String
+MeterStyle=Label
+MeasureName=TimeNow
+X=17
+Y=10
+FontFace=Segoe UI Light
+FontSize=37
+
+[Calendar]
+Meter=String
+MeterStyle=Label
+MeasureName=Day
+X=20
+Y=78
+FontColor=#Muted#
+
+[Track]
+Meter=Shape
+Shape=Ellipse 222,57,29 | Fill Color 0,0,0,0 | Stroke Color 255,255,255,28 | StrokeWidth 3
+
+[Progress]
+Meter=Roundline
+MeasureName=Seconds
+X=190
+Y=25
+W=64
+H=64
+StartAngle=(Rad(270))
+RotationAngle=(Rad(360))
+ValueRemainder=60
+LineStart=27.5
+LineLength=30.5
+LineColor=#Ice#
+Solid=1
+AntiAlias=1
+
+[Tick]
+Meter=String
+MeterStyle=Label
+MeasureName=Seconds
+StringAlign=CenterCenter
+X=222
+Y=57
+FontSize=12
+FontColor=#Ice#
+'@
+    $system = @'
+[Processor]
+Measure=CPU
+
+[Memory]
+Measure=PhysicalMemory
+
+[Storage]
+Measure=FreeDiskSpace
+Drive={Drive}
+InvertMeasure=1
+UpdateDivider=30
+
+[Heading]
+Meter=String
+MeterStyle=Label
+X=19
+Y=13
+Text=Система
+FontFace=Segoe UI Semibold
+FontSize=12
+'@
+    $row = @'
+
+[{Id}Label]
+Meter=String
+MeterStyle=Label
+X=20
+Y={Y}
+Text={Title}
+FontColor=#Muted#
+
+[{Id}Value]
+Meter=String
+MeterStyle=Label
+MeasureName={Id}
+X=256
+Y={Y}
+StringAlign=Right
+Percentual=1
+Text=%1%
+
+[{Id}Bar]
+Meter=Bar
+MeasureName={Id}
+X=20
+Y=({Y}+23)
+W=236
+H=4
+BarOrientation=Horizontal
+SolidColor=255,255,255,25
+BarColor={Color}
+
+'@
+    foreach ($item in @(
+        @{ Id='Processor'; Title='Процессор'; Y=46; Color='#Ice#' },
+        @{ Id='Memory'; Title='Память'; Y=86; Color='#Lilac#' },
+        @{ Id='Storage'; Title="Диск $env:SystemDrive"; Y=126; Color='134,214,178' }
+    )) {
+        $system += "`r`n" + $row.Replace('{Id}', $item.Id).Replace('{Title}', $item.Title).Replace('{Y}', [string]$item.Y).Replace('{Color}', $item.Color)
+    }
+    $network = @'
+[Down]
+Measure=NetIn
+Interface=Best
+
+[Up]
+Measure=NetOut
+Interface=Best
+
+[Download]
+Meter=String
+MeterStyle=Label
+X=20
+Y=15
+Text=↓  Приём
+FontColor=#Ice#
+
+[Upload]
+Meter=String
+MeterStyle=Label
+X=145
+Y=15
+Text=↑  Отдача
+FontColor=#Lilac#
+
+[Rate]
+FontFace=Segoe UI Semibold
+FontSize=12
+NumOfDecimals=1
+AutoScale=1
+Text=%1B/s
+
+[ReceiveRate]
+Meter=String
+MeterStyle=Label | Rate
+MeasureName=Down
+X=19
+Y=36
+
+[SendRate]
+Meter=String
+MeterStyle=Label | Rate
+MeasureName=Up
+X=144
+Y=36
+
+[History]
+Meter=Line
+MeasureName=Down
+MeasureName2=Up
+LineCount=2
+LineColor=#Ice#
+LineColor2=#Lilac#
+LineWidth=1.5
+AutoScale=1
+AntiAlias=1
+X=20
+Y=76
+W=236
+H=43
+'@
+    return [ordered]@{
+        Clock   = $card.Replace('{Height}', '116').Replace('{Top}', '72') + "`r`n" + $clock
+        System  = $card.Replace('{Height}', '174').Replace('{Top}', '202') + "`r`n" + $system.Replace('{Drive}', $env:SystemDrive)
+        Network = $card.Replace('{Height}', '138').Replace('{Top}', '390') + "`r`n" + $network
+    }
+}
+
+function Find-Rainmeter {
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $running = @(Get-Process -Name Rainmeter -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -eq $session })
+    if ($running.Count) {
+        if ($running.Count -gt 1 -or -not $running[0].Path) {
+            throw 'Close extra or elevated Rainmeter instances and retry.'
+        }
+        return $running[0].Path
+    }
+
+    $registered = [Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\SOFTWARE\Rainmeter', '', $null)
+    foreach ($folder in @($registered, "$env:ProgramW6432\Rainmeter", "$env:ProgramFiles\Rainmeter", "${env:ProgramFiles(x86)}\Rainmeter")) {
+        if (-not $folder -or -not [IO.Path]::IsPathRooted($folder) -or $folder.StartsWith('\')) { continue }
+        $candidate = Join-Path $folder 'Rainmeter.exe'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+}
+
+function Read-RainmeterSettings([string]$Path) {
+    $ini = @{}
+    $section = ''
+    foreach ($line in (Get-Content -LiteralPath $Path)) {
+        if ($line -match '^\s*\[([^\]]+)\]') { $section = $Matches[1] }
+        elseif ($line -match '^\s*(Active|SkinPath)\s*=\s*(.*?)\s*$') {
+            $ini["$section/$($Matches[1])"] = $Matches[2]
+        }
+    }
+    return $ini
+}
+
+function Set-AuroraWidgets([switch]$Hide) {
+    $exe = Find-Rainmeter
+    if (-not $exe) {
+        if ($Hide) { Write-Output 'Rainmeter not found. Nothing to hide.'; return }
+        if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -and $env:PROCESSOR_ARCHITEW6432 -ne 'AMD64') {
+            Write-Warning 'Skipping automatic Rainmeter installation on non-x64 Windows.'
+            return
+        }
+        $installer = Get-Command winget.exe -CommandType Application -ErrorAction Stop
+        & $installer.Source install --id Rainmeter.Rainmeter --exact --source winget --no-upgrade --silent --override '/S /AUTOSTARTUP=1 /RESTART=0'
+        $code = $LASTEXITCODE
+        $exe = Find-Rainmeter
+        if (-not $exe) { throw "Cannot find Rainmeter after WinGet (exit $code). Install Rainmeter and retry -Mode InstallWidgets." }
+    }
+
+    $homeDir = Split-Path -Parent $exe
+    $ini = Join-Path $homeDir 'Rainmeter.ini'
+    $portable = Test-Path -LiteralPath $ini -PathType Leaf
+    if (-not $portable) { $ini = Join-Path $env:APPDATA 'Rainmeter/Rainmeter.ini' }
+    $fresh = -not (Test-Path -LiteralPath $ini -PathType Leaf)
+    if ($Hide -and $fresh) { return }
+    $widgets = Get-AuroraWidgets
+    $names = @($widgets.Keys | ForEach-Object { "WorkbenchAurora\$_" })
+    if ($Hide) {
+        $current = Read-RainmeterSettings $ini
+        if (-not ($names | Where-Object { [int]$current["$_/Active"] -gt 0 })) { return }
+    }
+
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    if (-not (Get-Process -Name Rainmeter -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session })) {
+        $app = Start-Process -FilePath $exe -PassThru
+        if (-not $app.WaitForInputIdle(15000)) { throw 'Rainmeter did not finish starting. Retry after it opens.' }
+    }
+    $current = Read-RainmeterSettings $ini
+    if (-not $Hide) {
+        $root = [Environment]::ExpandEnvironmentVariables([string]$current['Rainmeter/SkinPath']).Trim('"')
+        if (-not $root) {
+            if ($portable) { $root = Join-Path $homeDir 'Skins' }
+            else { $root = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Rainmeter/Skins' }
+        }
+        if (-not [IO.Path]::IsPathRooted($root) -or -not (Test-Path -LiteralPath $root -PathType Container)) {
+            throw "Check Rainmeter SkinPath: $root"
+        }
+        foreach ($name in $widgets.Keys) {
+            $folder = Join-Path $root "WorkbenchAurora/$name"
+            [IO.Directory]::CreateDirectory($folder) | Out-Null
+            $path = Join-Path $folder "$name.ini"
+            $content = ($widgets[$name] -replace '\r?\n', "`r`n") + "`r`n"
+            if (Test-Path -LiteralPath $path) {
+                if ([IO.File]::ReadAllText($path) -eq $content) { continue }
+                [IO.File]::Copy($path, "$path.$(Get-Date -Format yyyyMMddHHmmssfff).bak")
+            }
+            [IO.File]::WriteAllText($path, $content, [Text.Encoding]::Unicode)
+        }
+        $refresh = Start-Process -FilePath $exe -ArgumentList '!RefreshApp' -Wait -PassThru
+        if ($refresh.ExitCode -ne 0) { throw 'Rainmeter refresh failed. Retry -Mode InstallWidgets.' }
+        Start-Sleep -Milliseconds 500
+    }
+
+    $commands = foreach ($name in $widgets.Keys) {
+        if ($Hide) { '[!DeactivateConfig "WorkbenchAurora\{0}"]' -f $name }
+        else { '[!ActivateConfig "WorkbenchAurora\{0}" "{0}.ini"]' -f $name }
+    }
+    $request = Start-Process -FilePath $exe -ArgumentList ($commands -join '') -Wait -PassThru
+    if ($request.ExitCode -ne 0) { throw 'Rainmeter command failed. Open Rainmeter and retry.' }
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Milliseconds 300
+        $current = Read-RainmeterSettings $ini
+        $pending = @($names | Where-Object { ([int]$current["$_/Active"] -gt 0) -eq [bool]$Hide })
+        if (-not $pending.Count) { break }
+    }
+    if ($pending.Count) { throw "Check these skins in Rainmeter: $($pending -join ', ')" }
+    if ($Hide) { Write-Output 'Aurora widgets hidden.'; return }
+
+    # Keep existing layouts intact. Only retire the bundled first-run demo.
+    if ($fresh) {
+        $defaults = 'Clock', 'Disk', 'System', 'Welcome' | ForEach-Object { '[!DeactivateConfig "illustro\{0}"]' -f $_ }
+        Start-Process -FilePath $exe -ArgumentList ($defaults -join '') -Wait
+    }
+    Write-Output "Aurora widgets active: $root\WorkbenchAurora"
+}
+
 if ($Mode -eq 'Preview') {
     Write-Output "Profile: $Profile"
     $settings | ForEach-Object { Write-Output ("HKCU\{0}\{1} => {2}" -f $_.Path, $_.Name, $_.Value) }
@@ -210,6 +543,7 @@ if ($Mode -eq 'Preview') {
         $packages[$Profile] | ForEach-Object { Write-Output "WinGet: $_" }
         if ($Profile -eq 'Aurora') {
             Write-Output 'Seelen: install and activate Aurora Glass.'
+            if (-not $SkipWidgets) { Write-Output 'Rainmeter.Rainmeter: install if missing (x64), activate Aurora Clock, System and Network.' }
             if (-not $SkipExplorerBlur) { Write-Output 'ExplorerBlurMica 2.1.0: Acrylic for Explorer (x64 only, all users, UAC).' }
         }
     }
@@ -285,6 +619,10 @@ catch [IO.IOException] {
 }
 
 try {
+    if ($Mode -in @('InstallWidgets', 'HideWidgets')) {
+        Set-AuroraWidgets -Hide:($Mode -eq 'HideWidgets')
+        return
+    }
     if ($Mode -eq 'Restore') {
         if (-not (Test-Path -LiteralPath $backupFile -PathType Leaf)) { throw "No settings backup: $backupFile" }
         $backup = @(Import-Clixml -LiteralPath $backupFile)
@@ -355,6 +693,10 @@ try {
         }
         try { Install-AuroraTheme }
         catch { $componentErrors.Add("Seelen: $($_.Exception.Message)") }
+        if (-not $SkipWidgets) {
+            try { Set-AuroraWidgets }
+            catch { $componentErrors.Add("Rainmeter: $($_.Exception.Message)") }
+        }
         if ($componentErrors.Count) { throw ($componentErrors -join [Environment]::NewLine) }
     }
 }
