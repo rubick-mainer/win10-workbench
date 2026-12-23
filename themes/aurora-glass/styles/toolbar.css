@@ -1,14 +1,17 @@
 .ft-bar {
-  background: linear-gradient(100deg, #121b2ded, #182034e6);
+  background: transparent;
+  border: 0;
   color: #eef4ff;
-  border-bottom: 1px solid #d3e2ff26;
 }
 
-.ft-bar-item {
-  border-radius: 8px;
+.ft-bar .ft-bar-item,
+.ft-bar .ft-bar-item.ft-bar-item-clickable {
+  background: #101216;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px #ffffff18;
 }
 
-.ft-bar-item.ft-bar-item-clickable:hover {
-  background: color-mix(in srgb, var(--system-accent-color, #78c9db) 28%, #242d42);
+.ft-bar .ft-bar-item.ft-bar-item-clickable:hover {
+  background: #262a31;
   color: #fff;
 }
