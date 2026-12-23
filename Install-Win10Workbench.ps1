@@ -31,12 +31,65 @@ if ($Profile -eq 'Classic') {
     $settings[2].Value = 0
 }
 
+function Install-AuroraTheme {
+    $source = Join-Path $PSScriptRoot 'themes/aurora-glass'
+    $themeDirectory = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.seelen.seelen-ui/themes/aurora-glass'
+    foreach ($relativePath in @('metadata.yml', 'styles/toolbar.css', 'styles/dock.css')) {
+        $destination = Join-Path $themeDirectory $relativePath
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $source $relativePath) -Destination $destination -Force
+    }
+
+    $slu = (Get-Command slu.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+    if (-not $slu) {
+        $installPath = Join-Path $env:ProgramFiles 'Seelen/Seelen UI'
+        $slu = Join-Path $installPath 'slu.exe'
+        if (-not (Test-Path -LiteralPath $slu -PathType Leaf)) {
+            throw 'Seelen CLI (slu.exe) is unavailable. Update Seelen UI and rerun Aurora.'
+        }
+    }
+
+    if (-not (Get-Process -Name 'seelen-ui' -ErrorAction SilentlyContinue)) {
+        $exe = Join-Path (Split-Path -Parent $slu) 'seelen-ui.exe'
+        if (Test-Path -LiteralPath $exe -PathType Leaf) {
+            Start-Process -FilePath $exe
+        }
+        else {
+            $app = Get-StartApps | Where-Object { $_.AppID -like 'Seelen.SeelenUI_*!*' -and $_.Name -eq 'Seelen UI' } | Select-Object -First 1
+            if (-not $app) { throw 'Seelen UI was not found in Start. Repair its installation and retry.' }
+            Start-Process explorer.exe -ArgumentList "shell:AppsFolder\$($app.AppID)"
+        }
+    }
+
+    # The app can take a few seconds to initialize IPC on first launch.
+    for ($attempt = 0; $attempt -lt 15; $attempt++) {
+        $result = & $slu resource load theme $themeDirectory
+        if ($LASTEXITCODE -eq 0) {
+            $settingsPath = Join-Path (Split-Path -Parent (Split-Path -Parent $themeDirectory)) 'settings.json'
+            for ($check = 0; $check -lt 10; $check++) {
+                if (Test-Path -LiteralPath $settingsPath -PathType Leaf) {
+                    try { $seelenSettings = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json }
+                    catch { $seelenSettings = $null }
+                    if ('@win10-workbench/aurora-glass' -in $seelenSettings.activeThemes) {
+                        Write-Output 'Aurora Glass is active in Seelen UI.'
+                        return
+                    }
+                }
+                Start-Sleep -Seconds 1
+            }
+            break
+        }
+        Start-Sleep -Seconds 1
+    }
+    throw "Seelen UI did not confirm Aurora Glass activation. $($result -join ' ')"
+}
+
 if ($Mode -eq 'Preview') {
     Write-Output "Profile: $Profile"
     $settings | ForEach-Object { Write-Output ("HKCU\{0}\{1} => {2}" -f $_.Path, $_.Name, $_.Value) }
     if (-not $ThemeOnly) {
         $packages[$Profile] | ForEach-Object { Write-Output "WinGet: $_" }
-        if ($Profile -eq 'Aurora') { Write-Output 'Seelen: enable Aurora Glass after installation (see README).' }
+        if ($Profile -eq 'Aurora') { Write-Output 'Seelen: install and activate Aurora Glass.' }
     }
     return
 }
@@ -166,10 +219,8 @@ try {
             if ($exitCode -notin @('0x8A15002B', '0x8A150061', '0x8A15010D')) { $failed.Add("$package ($exitCode)") }
         }
     }
-    if ($Profile -eq 'Aurora') {
-        Write-Output 'For the Aurora Glass theme and dock layout, see README.'
-    }
     if ($failed) { throw "WinGet packages to check: $($failed -join ', '). Rerun Apply after resolving installer errors." }
+    if ($Profile -eq 'Aurora') { Install-AuroraTheme }
 }
 finally {
     $stateLock.Dispose()
