@@ -550,11 +550,7 @@ if ($Mode -eq 'Preview') {
     return
 }
 
-if ($env:OS -ne 'Windows_NT') { throw 'Windows 10 22H2 is required.' }
-$os = Get-CimInstance -ClassName Win32_OperatingSystem
-if ($os.ProductType -ne 1 -or $os.BuildNumber -ne '19045') {
-    throw "Windows 10 22H2 client build 19045 is required. Detected: $($os.Caption) / $($os.BuildNumber)"
-}
+if ($env:OS -ne 'Windows_NT') { throw 'Windows is required.' }
 
 if ($Mode -in @('InstallBlur', 'RemoveBlur')) {
     Invoke-ExplorerBlur -Action $Mode
