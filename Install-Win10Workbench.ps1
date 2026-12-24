@@ -1,13 +1,15 @@
 ﻿#Requires -Version 5.1
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('Preview', 'Apply', 'Restore', 'Audit', 'Repair', 'InstallBlur', 'RemoveBlur', 'InstallWidgets', 'HideWidgets')]
+    [ValidateSet('Preview', 'Apply', 'Restore', 'Audit', 'Repair', 'InstallBlur', 'RemoveBlur', 'InstallWidgets', 'HideWidgets', 'FixAurora', 'StopSeelen', 'RestoreUI', 'Rollback')]
     [string]$Mode = 'Preview',
     [ValidateSet('Midnight', 'Workshop', 'Classic', 'Aurora')]
     [string]$Profile = 'Workshop',
     [switch]$ThemeOnly,
     [switch]$SkipExplorerBlur,
-    [switch]$SkipWidgets
+    [switch]$SkipWidgets,
+    [switch]$NoWinGetRepair,
+    [switch]$RemoveAddedApps
 )
 
 $ErrorActionPreference = 'Stop'
@@ -151,58 +153,7 @@ a=185
     finally { $lock.Dispose() }
 }
 
-function Install-AuroraTheme {
-    $source = Join-Path $PSScriptRoot 'themes/aurora-glass'
-    $themeDirectory = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.seelen.seelen-ui/themes/aurora-glass'
-    foreach ($relativePath in @('metadata.yml', 'styles/toolbar.css', 'styles/dock.css')) {
-        $destination = Join-Path $themeDirectory $relativePath
-        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
-        Copy-Item -LiteralPath (Join-Path $source $relativePath) -Destination $destination -Force
-    }
-
-    $slu = (Get-Command slu.exe -CommandType Application -ErrorAction SilentlyContinue).Source
-    if (-not $slu) {
-        $installPath = Join-Path $env:ProgramFiles 'Seelen/Seelen UI'
-        $slu = Join-Path $installPath 'slu.exe'
-        if (-not (Test-Path -LiteralPath $slu -PathType Leaf)) {
-            throw 'Seelen CLI (slu.exe) is unavailable. Update Seelen UI and rerun Aurora.'
-        }
-    }
-
-    if (-not (Get-Process -Name 'seelen-ui' -ErrorAction SilentlyContinue)) {
-        $exe = Join-Path (Split-Path -Parent $slu) 'seelen-ui.exe'
-        if (Test-Path -LiteralPath $exe -PathType Leaf) {
-            Start-Process -FilePath $exe
-        }
-        else {
-            $app = Get-StartApps | Where-Object { $_.AppID -like 'Seelen.SeelenUI_*!*' -and $_.Name -eq 'Seelen UI' } | Select-Object -First 1
-            if (-not $app) { throw 'Seelen UI was not found in Start. Repair its installation and retry.' }
-            Start-Process explorer.exe -ArgumentList "shell:AppsFolder\$($app.AppID)"
-        }
-    }
-
-    # The app can take a few seconds to initialize IPC on first launch.
-    for ($attempt = 0; $attempt -lt 15; $attempt++) {
-        $result = & $slu resource load theme $themeDirectory
-        if ($LASTEXITCODE -eq 0) {
-            $settingsPath = Join-Path (Split-Path -Parent (Split-Path -Parent $themeDirectory)) 'settings.json'
-            for ($check = 0; $check -lt 10; $check++) {
-                if (Test-Path -LiteralPath $settingsPath -PathType Leaf) {
-                    try { $seelenSettings = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json }
-                    catch { $seelenSettings = $null }
-                    if ('@win10-workbench/aurora-glass' -in $seelenSettings.activeThemes) {
-                        Write-Output 'Aurora Glass is active in Seelen UI.'
-                        return
-                    }
-                }
-                Start-Sleep -Seconds 1
-            }
-            break
-        }
-        Start-Sleep -Seconds 1
-    }
-    throw "Seelen UI did not confirm Aurora Glass activation. $($result -join ' ')"
-}
+. (Join-Path $PSScriptRoot 'Aurora.Core.ps1')
 
 function Get-AuroraWidgets {
     # Default* options set the initial layout only. Rainmeter owns later moves.
@@ -462,11 +413,10 @@ function Set-AuroraWidgets([switch]$Hide) {
             Write-Warning 'Skipping automatic Rainmeter installation on non-x64 Windows.'
             return
         }
-        $installer = Get-Command winget.exe -CommandType Application -ErrorAction Stop
-        & $installer.Source install --id Rainmeter.Rainmeter --exact --source winget --no-upgrade --silent --override '/S /AUTOSTARTUP=1 /RESTART=0'
-        $code = $LASTEXITCODE
+        $installer = Resolve-WinGet
+        Install-WorkbenchPackage $installer 'Rainmeter.Rainmeter' @('--silent', '--override', '/S /AUTOSTARTUP=1 /RESTART=0')
         $exe = Find-Rainmeter
-        if (-not $exe) { throw "Cannot find Rainmeter after WinGet (exit $code). Install Rainmeter and retry -Mode InstallWidgets." }
+        if (-not $exe) { throw 'Cannot locate Rainmeter after installation. Retry -Mode InstallWidgets.' }
     }
 
     $homeDir = Split-Path -Parent $exe
@@ -496,6 +446,16 @@ function Set-AuroraWidgets([switch]$Hide) {
         }
         if (-not [IO.Path]::IsPathRooted($root) -or -not (Test-Path -LiteralPath $root -PathType Container)) {
             throw "Check Rainmeter SkinPath: $root"
+        }
+        $snapshot = Join-Path $stateDirectory 'skins-original'
+        $savedRoot = Join-Path $snapshot 'root.txt'
+        if ([IO.File]::Exists($savedRoot) -and [IO.File]::ReadAllText($savedRoot) -ne $root) {
+            throw 'Rainmeter SkinPath changed. Restore the original installation before switching profiles.'
+        }
+        if (-not [IO.Directory]::Exists($snapshot)) {
+            Save-Files $root $skinPaths $snapshot
+            Write-TextFile $savedRoot $root
+            if ($fresh) { Write-TextFile (Join-Path $snapshot 'first-run') 'illustro' }
         }
         foreach ($name in $widgets.Keys) {
             $folder = Join-Path $root "WorkbenchAurora/$name"
@@ -540,9 +500,10 @@ if ($Mode -eq 'Preview') {
     Write-Output "Profile: $Profile"
     $settings | ForEach-Object { Write-Output ("HKCU\{0}\{1} => {2}" -f $_.Path, $_.Name, $_.Value) }
     if (-not $ThemeOnly) {
+        if (-not $NoWinGetRepair) { Write-Output 'If needed, register App Installer or repair WinGet via Microsoft.WinGet.Client (current user).' }
         $packages[$Profile] | ForEach-Object { Write-Output "WinGet: $_" }
         if ($Profile -eq 'Aurora') {
-            Write-Output 'Seelen: install and activate Aurora Glass.'
+            Write-Output 'Seelen: back up profile, exit, disable Wallpaper Manager, set toolbar and compact dock, activate Aurora Glass.'
             if (-not $SkipWidgets) { Write-Output 'Rainmeter.Rainmeter: install if missing (x64), activate Aurora Clock, System and Network.' }
             if (-not $SkipExplorerBlur) { Write-Output 'ExplorerBlurMica 2.1.0: Acrylic for Explorer (x64 only, all users, UAC).' }
         }
@@ -593,17 +554,49 @@ if ($Mode -eq 'Repair') {
     return
 }
 
+function Restore-WorkbenchSettings {
+    if (-not (Test-Path -LiteralPath $backupFile -PathType Leaf)) { throw "No settings backup: $backupFile" }
+    $backup = @(Import-Clixml -LiteralPath $backupFile)
+    if ($backup.Count -ne $settings.Count) { throw "Invalid settings backup: $backupFile" }
+    foreach ($setting in $settings) {
+        $saved = @($backup | Where-Object { $_.Path -eq $setting.Path -and $_.Name -eq $setting.Name })
+        if ($saved.Count -ne 1) { throw "Invalid settings backup: $backupFile" }
+    }
+
+    foreach ($saved in $backup) {
+        $path = "HKCU:\$($saved.Path)"
+        if ($saved.Present) {
+            if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path | Out-Null }
+            New-ItemProperty -LiteralPath $path -Name $saved.Name -Value $saved.Value -PropertyType $saved.Kind -Force | Out-Null
+            continue
+        }
+        $key = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+        if ($key -and $key.GetValueNames() -contains $saved.Name) {
+            Remove-ItemProperty -LiteralPath $path -Name $saved.Name
+        }
+    }
+    Remove-Item -LiteralPath $backupFile
+    Write-Output 'Settings restored. Sign out and sign in to refresh the desktop.'
+}
+
 $stateDirectory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Win10Workbench'
 $backupFile = Join-Path $stateDirectory 'appearance-backup.clixml'
+if ($RemoveAddedApps -and $Mode -ne 'Rollback') { throw 'Use -RemoveAddedApps only with -Mode Rollback.' }
 if (-not $PSCmdlet.ShouldProcess('Current Windows user', "$Mode $Profile settings")) { return }
+$receipts = Join-Path $stateDirectory 'packages'
+$trackedIds = @('Seelen.SeelenUI', 'Rainmeter.Rainmeter', '7zip.7zip', 'Microsoft.WindowsTerminal')
+$seelenRoot = Join-Path $env:APPDATA 'com.seelen.seelen-ui'
+$settingsFile = Join-Path $seelenRoot 'settings.json'
+$themeId = '@win10-workbench/aurora-glass'
+$barPath = 'data/seelen-fancy-toolbar/state.yml'
+$uiPaths = @('settings.json', $barPath, 'themes/aurora-glass/metadata.yml',
+    'themes/aurora-glass/styles/toolbar.css', 'themes/aurora-glass/styles/dock.css')
+$uiBackup = Join-Path $stateDirectory 'seelen-original'
+$skinPaths = @('Clock','System','Network') | ForEach-Object { "WorkbenchAurora/$_/$_.ini" }
 
 $winget = $null
-if ($Mode -eq 'Apply' -and -not $ThemeOnly) {
-    if ($Profile -eq 'Aurora' -and -not [Environment]::Is64BitOperatingSystem) {
-        throw 'Aurora requires 64-bit Windows for Seelen UI.'
-    }
-    $winget = Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue
-    if (-not $winget) { throw 'Install or repair Microsoft App Installer, or rerun Apply with -ThemeOnly.' }
+if ($Mode -eq 'Apply' -and -not $ThemeOnly -and $Profile -eq 'Aurora' -and -not [Environment]::Is64BitOperatingSystem) {
+    throw 'Aurora requires 64-bit Windows for Seelen UI.'
 }
 
 [IO.Directory]::CreateDirectory($stateDirectory) | Out-Null
@@ -619,31 +612,12 @@ try {
         Set-AuroraWidgets -Hide:($Mode -eq 'HideWidgets')
         return
     }
-    if ($Mode -eq 'Restore') {
-        if (-not (Test-Path -LiteralPath $backupFile -PathType Leaf)) { throw "No settings backup: $backupFile" }
-        $backup = @(Import-Clixml -LiteralPath $backupFile)
-        if ($backup.Count -ne $settings.Count) { throw "Invalid settings backup: $backupFile" }
-        foreach ($setting in $settings) {
-            $saved = @($backup | Where-Object { $_.Path -eq $setting.Path -and $_.Name -eq $setting.Name })
-            if ($saved.Count -ne 1) { throw "Invalid settings backup: $backupFile" }
-        }
-
-        foreach ($saved in $backup) {
-            $path = "HKCU:\$($saved.Path)"
-            if ($saved.Present) {
-                if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path | Out-Null }
-                New-ItemProperty -LiteralPath $path -Name $saved.Name -Value $saved.Value -PropertyType $saved.Kind -Force | Out-Null
-                continue
-            }
-            $key = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
-            if ($key -and $key.GetValueNames() -contains $saved.Name) {
-                Remove-ItemProperty -LiteralPath $path -Name $saved.Name
-            }
-        }
-        Remove-Item -LiteralPath $backupFile
-        Write-Output 'Settings restored. Sign out and sign in to refresh the desktop.'
-        return
-    }
+    if ($Mode -eq 'StopSeelen') { Stop-Seelen; Write-Output 'Seelen UI is stopped.'; return }
+    if ($Mode -eq 'FixAurora') { Install-AuroraTheme; return }
+    if ($Mode -eq 'RestoreUI') { Undo-SeelenProfile -Exact; return }
+    if ($Mode -eq 'Rollback') { Undo-Aurora; return }
+    if ($Mode -eq 'Restore') { Restore-WorkbenchSettings; return }
+    if (-not $ThemeOnly) { $winget = Resolve-WinGet }
 
     if (-not (Test-Path -LiteralPath $backupFile -PathType Leaf)) {
         $backup = foreach ($setting in $settings) {
@@ -673,28 +647,22 @@ try {
     $failed = [System.Collections.Generic.List[string]]::new()
     foreach ($package in $packages[$Profile]) {
         Write-Host "WinGet: $package"
-        & $winget.Source install --id $package --exact --source winget --no-upgrade
-        if ($LASTEXITCODE -ne 0) {
-            $exitCode = '0x{0:X8}' -f $LASTEXITCODE
-            # WinGet may report an installed-package status instead of exit 0.
-            if ($exitCode -notin @('0x8A15002B', '0x8A150061', '0x8A15010D')) { $failed.Add("$package ($exitCode)") }
-        }
+        try { Install-WorkbenchPackage $winget $package }
+        catch { $failed.Add($_.Exception.Message) }
     }
-    if ($failed) { throw "WinGet packages to check: $($failed -join ', '). Rerun Apply after resolving installer errors." }
     if ($Profile -eq 'Aurora') {
-        $componentErrors = [System.Collections.Generic.List[string]]::new()
         if (-not $SkipExplorerBlur) {
             try { Invoke-ExplorerBlur -Action InstallBlur }
-            catch { $componentErrors.Add("ExplorerBlurMica: $($_.Exception.Message)") }
+            catch { $failed.Add("ExplorerBlurMica: $($_.Exception.Message)") }
         }
         try { Install-AuroraTheme }
-        catch { $componentErrors.Add("Seelen: $($_.Exception.Message)") }
+        catch { $failed.Add("Seelen: $($_.Exception.Message)") }
         if (-not $SkipWidgets) {
             try { Set-AuroraWidgets }
-            catch { $componentErrors.Add("Rainmeter: $($_.Exception.Message)") }
+            catch { $failed.Add("Rainmeter: $($_.Exception.Message)") }
         }
-        if ($componentErrors.Count) { throw ($componentErrors -join [Environment]::NewLine) }
     }
+    if ($failed.Count) { throw ($failed -join [Environment]::NewLine) }
 }
 finally {
     $stateLock.Dispose()
