@@ -1,17 +1,35 @@
 .taskbar[data-size="min-content"] {
-  border-radius: 18px;
-  background: linear-gradient(155deg, #242e46ea, #101724e8);
-  box-shadow: inset 0 0 0 1px #dce8ff36;
+  --item-inner-spacing: calc(var(--config-item-size) * 0.095);
+  --item-border-radius: 12px;
+  --slu-std-fg-color: #f3f6fb;
+  --slu-std-ui-color: #8bdced;
+  color: #f3f6fb;
+  background: #101216e8;
+  border-radius: 21px;
+  box-shadow: inset 0 0 0 1px #ffffff29, 0 3px 8px #00000036;
 }
-
-.weg-item {
-  border-radius: 11px;
+.taskbar[data-size="min-content"] > .weg-items-container { border-radius: inherit; }
+.taskbar .weg-item {
+  background: transparent;
+  box-shadow: none;
+  border-radius: 12px;
 }
-
-.weg-item:hover {
-  background: color-mix(in srgb, var(--system-accent-color, #78c9db) 26%, #25304a);
+.taskbar .weg-item:hover { background: #ffffff14; }
+.taskbar .weg-item:active { background: #8bdced26; }
+.taskbar.horizontal .weg-separator { border-left-color: #ffffff38; }
+.taskbar .weg-item-overlay .weg-item-open-sign.weg-item-open-sign-active {
+  width: 4px;
+  height: 4px;
+  background: #d3dae7;
 }
-
-.weg-item .weg-item-open-sign.weg-item-open-sign-focused {
-  background-color: var(--system-accent-color, #78c9db);
+.taskbar.horizontal .weg-item-overlay .weg-item-open-sign.weg-item-open-sign-focused {
+  width: 15px;
+  height: 4px;
+  background: #8bdced;
+  box-shadow: 0 0 5px #8bdced66;
+}
+.taskbar .weg-item-overlay .weg-item-open-sign.weg-item-open-sign-attention { background: #ffba78; }
+@media (prefers-reduced-motion: no-preference) {
+  .taskbar .weg-item-icon { transition: transform 150ms ease-out; }
+  .taskbar .weg-item:hover .weg-item-icon { transform: translateY(-1px) scale(1.05); }
 }

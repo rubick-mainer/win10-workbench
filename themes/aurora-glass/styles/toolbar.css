@@ -1,17 +1,53 @@
-.ft-bar {
+/* Each cluster hugs its own content. Leave the wallpaper visible in between. */
+.ft-bar.ft-bar {
+  --slu-std-fg-color: #f3f6fb;
+  --slu-std-fg-muted-color: #bec7d6;
+  --slu-std-ui-color: #8bdced;
   background: transparent;
-  border: 0;
-  color: #eef4ff;
+  border: none;
+  box-shadow: none;
+  color: var(--slu-std-fg-color);
+  padding: 0 3px;
+  column-gap: 6px;
+  font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  font-weight: 500;
 }
-
+.ft-bar .ft-bar-left,
+.ft-bar .ft-bar-center,
+.ft-bar .ft-bar-right {
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  background: #101216f0;
+  border-radius: 15px;
+  padding-inline: 5px;
+  gap: 1px;
+  box-shadow: inset 0 0 0 1px #ffffff20;
+}
+.ft-bar .ft-bar-left { justify-self: start; }
+.ft-bar .ft-bar-center {
+  justify-self: center;
+  padding-inline: 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.ft-bar .ft-bar-right { justify-self: end; }
 .ft-bar .ft-bar-item,
 .ft-bar .ft-bar-item.ft-bar-item-clickable {
-  background: #101216;
-  border-radius: 10px;
-  box-shadow: inset 0 0 0 1px #ffffff18;
+  height: calc(100% - 4px);
+  border-radius: 12px;
+  padding-inline: 6px;
+  background: transparent;
+  color: inherit;
 }
-
 .ft-bar .ft-bar-item.ft-bar-item-clickable:hover {
-  background: #262a31;
+  background: #ffffff19;
   color: #fff;
+}
+.ft-bar .ft-bar-item.ft-bar-item-clickable:active { background: #8bdced33; }
+.ft-bar .ft-bar-item-badge { background: #8bdced; color: #101216; }
+@media (max-width: 1100px) {
+  .ft-bar .ft-bar-item, .ft-bar .ft-bar-item.ft-bar-item-clickable { padding-inline: 3px; }
+  .ft-bar .ft-bar-center { padding-inline: 5px; }
 }
