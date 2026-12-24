@@ -32,7 +32,32 @@ function Start-Process($FilePath, $ArgumentList, [switch]$PassThru, [switch]$NoN
     Add-Member -InputObject $p -MemberType ScriptMethod -Name WaitForExit -Value { return $true }
     return $p
 }
+$layout = Join-Path $seelenRoot $dockPath
+$style = Join-Path $seelenRoot $dockStyle
+$link = Join-Path $root 'browser.lnk'
+$other = Join-Path $root 'second.lnk'
+$gear = Join-Path $root 'settings.lnk'
+function Read-PinShortcut($Path) {
+    $target = 'C:\Program Files\Browser.exe'
+    if ($Path -eq $gear) { $target = 'C:\Seelen\seelen-ui.exe' }
+    $arguments = '--profile="Default"'
+    if ($Path -eq $other) { $arguments = '--profile="Other"' }
+    return @{Target=$target; Arguments=$arguments; Directory='C:\Program Files'}
+}
+$store = @{Name='Calculator'; AppId='Microsoft.WindowsCalculator_8wekyb3d8bbwe!App'}
+$script:pins = @(@{Name='Browser'; Path=$link},$store,@{Name='Duplicate'; Path=$link},
+    @{Name='Other'; Path=$other},@{Name='Settings'; Path=$gear},@{Name='UI';AppId='Seelen.SeelenUI_123!App'})
+function Get-TaskbarPins { return $script:pins }
 try {
+    Initialize-TaskbarReader
+    foreach ($path in @($link,$other,$gear)) { Write-TextFile $path 'mock link' }
+    $dock = Get-JsonObject (Get-WindowsDock)
+    Assert-True (($dock.center.displayName -join ',') -ceq 'Browser,Calculator,Other') 'pin order, duplicate, profiles, Seelen exclusion'
+    Assert-True ($dock.center[2].relaunch.args -ceq '--profile="Other"') 'shortcut arguments'
+    Assert-True ($dock.center[1].path -ceq "shell:AppsFolder\$($store.AppId)") 'store launch path'
+    Assert-True ($dock.left.Count -eq 0 -and $dock.right.Count -eq 0) 'no default extras'
+    Assert-True ($dock.center[0].pinned -and ([guid]$dock.center[0].id).ToString().StartsWith('a0a021aa-')) 'pinned UUID'
+    Write-TextFile $layout 'original dock'
     $old = '{"language":"ru","activeThemes":["@default/theme","@custom/old"],"byWidget":{"@seelen/wallpaper-manager":{"enabled":true,"interval":196},"@other/custom":{"enabled":true}},"untouched":["xyz"]}'
     Write-TextFile $settingsFile $old
     Write-TextFile $toolbar 'old bar'
@@ -50,12 +75,39 @@ try {
     Assert-True (([IO.File]::ReadAllText($toolbar)) -match 'tb-calendar-popup') 'toolbar'
     Assert-True (([IO.File]::ReadAllBytes($settingsFile))[0] -eq 123) 'UTF8 no BOM'
     Install-AuroraTheme
+    Assert-True (([IO.File]::ReadAllText($toolbar)) -notmatch 'tb-quick-settings') 'toolbar gear removed'
+    Assert-True (([IO.File]::ReadAllText($style)).Contains('a0a021aa-')) 'filter installed'
+    $script:pins = @()
+    $prior = [IO.File]::ReadAllText($layout)
+    try { Install-AuroraTheme -PinsOnly; throw 'unexpected success' }
+    catch { Assert-True ($_.Exception.Message -like '*No usable*') 'empty pin list refused' }
+    Assert-True ($script:live -and [IO.File]::ReadAllText($layout) -ceq $prior) 'empty list leaves dock running'
+    $script:pins = @($store)
+    $keep = [IO.File]::ReadAllText($settingsFile)
+    Write-TextFile $toolbar "right:`n- '@custom/foo'`n- '@seelen/tb-quick-settings'`n"
+    Install-AuroraTheme -PinsOnly
+    Assert-True ([IO.File]::ReadAllText($settingsFile) -ceq $keep) 'sync preserves settings'
+    Assert-True ([IO.File]::ReadAllText($toolbar) -ceq "right:`n- '@custom/foo'`n") 'remove only quick settings'
+    $currentDock = Get-JsonObject ([IO.File]::ReadAllText($layout))
+    Assert-True ($currentDock.center -is [array] -and $currentDock.center.Count -eq 1) 'single item array'
+    Assert-True (([regex]::Matches([IO.File]::ReadAllText($style),'Aurora Windows pins')).Count -eq 1) 'idempotent filter'
+    Undo-DockPins
+    Assert-True ([IO.File]::ReadAllText($layout) -ceq 'original dock') 'standalone dock undo'
+    $SkipPins = $true
+    Install-AuroraTheme
+    Assert-True ([IO.File]::ReadAllText($layout) -ceq 'original dock') 'skip pins'
+    $SkipPins = $false
+    Install-AuroraTheme -PinsOnly
     $script:failedStart = $true
+    Write-TextFile $layout 'per-run dock'
     Write-TextFile $toolbar 'my change'
     try { Install-AuroraTheme; throw 'unexpected success' } catch { Assert-True ($_.Exception.Message -like '*Previous files restored*') 'restore failed activation' }
     Assert-True ([IO.File]::ReadAllText($toolbar) -ceq 'my change') 'latest per-run backup'
+    Assert-True ([IO.File]::ReadAllText($layout) -ceq 'per-run dock') 'failure restores dock'
     $script:failedStart = $false
     Undo-SeelenProfile -Exact
+    Assert-True ([IO.File]::ReadAllText($layout) -ceq 'original dock') 'full undo includes dock'
+    [IO.File]::Delete($layout)
     Assert-True ([IO.File]::ReadAllText($settingsFile) -ceq $old) 'byte exact settings restore'
     Assert-True ([IO.File]::ReadAllText($toolbar) -ceq 'old bar') 'first backup'
     Assert-True (-not (Test-Path (Join-Path $seelenRoot 'themes/aurora-glass/metadata.yml'))) 'new theme files removed'
@@ -67,6 +119,7 @@ try {
     Install-AuroraTheme
     Undo-SeelenProfile
     Assert-True (-not [IO.File]::Exists($settingsFile)) 'clean profile'
+    Assert-True (-not [IO.File]::Exists($layout)) 'absent layout restored'
     Write-TextFile $settingsFile '{"activeThemes":["@default/theme","@win10-workbench/aurora-glass"],"language":"ru"}'
     Undo-SeelenProfile
     $restored = Get-CurrentSeelenSettings

@@ -1,13 +1,14 @@
 ﻿#Requires -Version 5.1
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('Preview', 'Apply', 'Restore', 'Audit', 'Repair', 'InstallBlur', 'RemoveBlur', 'InstallWidgets', 'HideWidgets', 'FixAurora', 'StopSeelen', 'RestoreUI', 'Rollback')]
+    [ValidateSet('Preview', 'Apply', 'Restore', 'Audit', 'Repair', 'InstallBlur', 'RemoveBlur', 'InstallWidgets', 'HideWidgets', 'FixAurora', 'SyncPins', 'RestorePins', 'StopSeelen', 'RestoreUI', 'Rollback')]
     [string]$Mode = 'Preview',
     [ValidateSet('Midnight', 'Workshop', 'Classic', 'Aurora')]
     [string]$Profile = 'Workshop',
     [switch]$ThemeOnly,
     [switch]$SkipExplorerBlur,
     [switch]$SkipWidgets,
+    [switch]$SkipPins,
     [switch]$NoWinGetRepair,
     [switch]$RemoveAddedApps
 )
@@ -504,6 +505,7 @@ if ($Mode -eq 'Preview') {
         $packages[$Profile] | ForEach-Object { Write-Output "WinGet: $_" }
         if ($Profile -eq 'Aurora') {
             Write-Output 'Seelen: back up profile, exit, disable Wallpaper Manager, set toolbar and compact dock, activate Aurora Glass.'
+            if (-not $SkipPins) { Write-Output 'Replace dock with Windows taskbar pins only. Back up the old dock.' }
             if (-not $SkipWidgets) { Write-Output 'Rainmeter.Rainmeter: install if missing (x64), activate Aurora Clock, System and Network.' }
             if (-not $SkipExplorerBlur) { Write-Output 'ExplorerBlurMica 2.1.0: Acrylic for Explorer (x64 only, all users, UAC).' }
         }
@@ -613,6 +615,8 @@ try {
         return
     }
     if ($Mode -eq 'StopSeelen') { Stop-Seelen; Write-Output 'Seelen UI is stopped.'; return }
+    if ($Mode -eq 'SyncPins') { Install-AuroraTheme -PinsOnly; return }
+    if ($Mode -eq 'RestorePins') { Undo-DockPins; return }
     if ($Mode -eq 'FixAurora') { Install-AuroraTheme; return }
     if ($Mode -eq 'RestoreUI') { Undo-SeelenProfile -Exact; return }
     if ($Mode -eq 'Rollback') { Undo-Aurora; return }

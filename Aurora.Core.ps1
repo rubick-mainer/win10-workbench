@@ -146,30 +146,258 @@ function Get-CurrentSeelenSettings {
     if ([IO.File]::Exists($settingsFile)) { return Get-JsonObject ([IO.File]::ReadAllText($settingsFile)) }
     return [pscustomobject]@{}
 }
-function Install-AuroraTheme {
+# IPinnedList3 is undocumented. Use only its first (read-only) method, and
+# keep a shortcut-folder fallback for Windows builds that do not expose it.
+function Initialize-TaskbarReader {
+    if ('Aurora.NativePins' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+namespace Aurora {
+    public sealed class NativePins {
+        public string Name, Path, AppId;
+        [ComImport, Guid("0dd79ae2-d156-45d4-9eeb-3b549769e940"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IPinnedList3 {
+            [PreserveSig] int EnumObjects(out IEnumFullIDList items);
+        }
+        [ComImport, Guid("d0191542-7954-4908-bc06-b2360bbe45ba"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IEnumFullIDList {
+            [PreserveSig] int Next(uint n, out IntPtr pidl, out uint fetched);
+            [PreserveSig] int Skip(uint n);
+            [PreserveSig] int Reset();
+        }
+        [DllImport("shell32.dll", ExactSpelling=true)]
+        static extern int SHGetNameFromIDList(IntPtr pidl, uint form, out IntPtr name);
+        static string ReadName(IntPtr pidl, uint form) {
+            IntPtr name;
+            if (SHGetNameFromIDList(pidl, form, out name) < 0) return null;
+            try { return Marshal.PtrToStringUni(name); }
+            finally { Marshal.FreeCoTaskMem(name); }
+        }
+        [StructLayout(LayoutKind.Sequential, Pack=4)]
+        struct Key { public Guid fmtid; public uint pid; }
+        [StructLayout(LayoutKind.Explicit, Size=24)]
+        struct Variant {
+            [FieldOffset(0)] public ushort type;
+            [FieldOffset(8)] public IntPtr value;
+        }
+        [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IPropertyStore {
+            [PreserveSig] int GetCount(out uint count);
+            [PreserveSig] int GetAt(uint i, out Key key);
+            [PreserveSig] int GetValue(ref Key key, out Variant value);
+        }
+        [DllImport("shell32.dll", ExactSpelling=true)]
+        static extern int SHGetPropertyStoreFromIDList(IntPtr pidl, uint flags, ref Guid iid, out IPropertyStore store);
+        [DllImport("ole32.dll")]
+        static extern int PropVariantClear(ref Variant value);
+        static string ReadId(IntPtr pidl) {
+            Guid iid = typeof(IPropertyStore).GUID;
+            IPropertyStore store;
+            if (SHGetPropertyStoreFromIDList(pidl, 0, ref iid, out store) < 0 || store == null) return null;
+            try {
+                Key key = new Key { fmtid = new Guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), pid = 5 };
+                Variant value;
+                if (store.GetValue(ref key, out value) < 0) return null;
+                try { return value.type == 31 ? Marshal.PtrToStringUni(value.value) : null; }
+                finally { PropVariantClear(ref value); }
+            } finally { Marshal.ReleaseComObject(store); }
+        }
+        public static NativePins[] Read() {
+            List<NativePins> list = new List<NativePins>();
+            object taskbar = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("90aa3a4e-1cba-4233-b8bb-535773d48449")));
+            IEnumFullIDList items = null;
+            try {
+                Marshal.ThrowExceptionForHR(((IPinnedList3)taskbar).EnumObjects(out items));
+                Marshal.ThrowExceptionForHR(items.Reset());
+                for (;;) {
+                    IntPtr pidl;
+                    uint count;
+                    int hr = items.Next(1, out pidl, out count);
+                    Marshal.ThrowExceptionForHR(hr);
+                    if (hr != 0 || count == 0 || pidl == IntPtr.Zero) break;
+                    try {
+                        list.Add(new NativePins {
+                            Path = ReadName(pidl, 0x80058000) ?? ReadName(pidl, 0x80028000),
+                            Name = ReadName(pidl, 0), AppId = ReadId(pidl)
+                        });
+                    } finally { Marshal.FreeCoTaskMem(pidl); }
+                }
+            } finally {
+                if (items != null) Marshal.ReleaseComObject(items);
+                Marshal.ReleaseComObject(taskbar);
+            }
+            return list.ToArray();
+        }
+    }
+}
+'@
+}
+function Get-TaskbarPins {
+    try {
+        Initialize-TaskbarReader
+        $list = [Aurora.NativePins]::Read()
+        if ($list.Count) { return $list }
+    } catch { Write-Verbose $_.Exception.Message }
+    Write-Warning 'Windows pin enumeration unavailable. Using pinned shortcuts by creation date. Order may differ and Store apps may be missing.'
+    $folder = Join-Path $env:APPDATA 'Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar'
+    if ([IO.Directory]::Exists($folder)) {
+        Get-ChildItem -LiteralPath $folder -File -Force -Filter '*.lnk' | Sort-Object CreationTimeUtc, Name | ForEach-Object {
+            [pscustomobject]@{ Name=$_.BaseName; Path=$_.FullName; AppId=$null }
+        }
+    }
+}
+function Read-PinShortcut($Path) {
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $shortcut = $shell.CreateShortcut($Path)
+        try {
+            [pscustomobject]@{ Target=$shortcut.TargetPath; Arguments=$shortcut.Arguments; Directory=$shortcut.WorkingDirectory }
+        } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) }
+    } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+}
+function ConvertTo-DockItems($Pins) {
+    $seen = @{}
+    foreach ($pin in $Pins) {
+        $path = $pin.Path
+        $name = $pin.Name
+        $umid = $pin.AppId
+        $launch = $null
+        if (-not $umid -and $path -match '^(?:shell:AppsFolder|::\{4234d49b-0245-4df3-b780-3893943456e1\})\\([^\\]+)$') {
+            $umid = $Matches[1]
+        }
+        if ([IO.File]::Exists($path) -or [IO.Directory]::Exists($path)) {
+            if (-not $name) { $name = [IO.Path]::GetFileNameWithoutExtension($path) }
+            $key = $path
+            if ($path -like '*.lnk') {
+                try { $link = Read-PinShortcut $path }
+                catch { $link = $null; Write-Verbose "Using original shortcut for $name" }
+                if ($link.Target) {
+                    $launch = [ordered]@{command=$link.Target; args=$null; workingDir=$null; icon=$null}
+                    if ($link.Arguments) { $launch.args = $link.Arguments }
+                    if ($link.Directory) { $launch.workingDir = $link.Directory }
+                    $key = $link.Target + [char]0 + $link.Arguments
+                }
+            }
+        } elseif ($umid) {
+            $path = "shell:AppsFolder\$umid"
+            $key = $path
+            if (-not $name) { $name = $umid }
+        } else {
+            Write-Warning "Skipping an unresolved taskbar entry: $name"
+            continue
+        }
+        if ($name -match '^(?:Seelen[ -]?UI(?: Settings)?|Seelen Settings)(?:\.lnk)?$' -or
+            $umid -match '^Seelen\.SeelenUI(?:_|!|$)' -or
+            $path -match '[\\/](?:seelen-ui|slu)\.exe$' -or
+            $launch.command -match '[\\/](?:seelen-ui|slu)\.exe$' -or
+            $launch.args -match 'shell:AppsFolder\\Seelen\.SeelenUI_') { continue }
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        # A reserved UUID prefix lets the style distinguish imports from
+        # transient windows added by Seelen after the profile is loaded.
+        [ordered]@{
+            type='AppOrFile'; id=('a0a021aa' + [guid]::NewGuid().ToString('D').Substring(8))
+            displayName=($name -replace '\.lnk$',''); umid=$umid; path=$path
+            pinned=$true; preventPinning=$false; relaunch=$launch
+        }
+    }
+}
+function Get-WindowsDock {
+    $items = @(ConvertTo-DockItems @(Get-TaskbarPins))
+    if (-not $items.Count) { throw 'No usable Windows taskbar pins found. Dock layout unchanged.' }
+    Write-Host ("Windows taskbar ({0}): {1}" -f $items.Count, ($items.displayName -join ', '))
+    # JSON is a YAML subset. Serialize data, never interpolate paths as YAML.
+    $dock = [ordered]@{isReorderDisabled=$false; left=@(); center=$items; right=@()}
+    return ConvertTo-Json -InputObject $dock -Depth 10
+}
+function Add-PinFilter([string]$Style) {
+    if ($Style.Contains('/* Aurora Windows pins */')) { return $Style }
+    return $Style + [Environment]::NewLine + @'
+/* Aurora Windows pins */
+.taskbar:has(.weg-item-drag-container[data-item-id^="a0a021aa-"]) .weg-item-drag-container[data-item-id]:not([data-item-id^="a0a021aa-"]) {
+  display: none !important;
+}
+'@
+}
+
+$dockPath = 'data/seelen-weg/state.yml'
+$dockStyle = 'themes/aurora-glass/styles/dock.css'
+function Undo-DockPins {
+    $backup = Join-Path $stateDirectory 'pins-original'
+    if (-not [IO.Directory]::Exists($backup)) { throw 'No saved dock layout.' }
+    $rescue = Join-Path $stateDirectory "before-pins-restore-$([guid]::NewGuid())"
+    Stop-Seelen
+    Save-Files $seelenRoot @($dockPath) $rescue
+    Restore-Files $seelenRoot @($dockPath) $backup
+    [IO.Directory]::Move($backup, "$rescue-original")
+    Start-Seelen
+    Write-Output "Original dock restored. Previous layout: $rescue"
+}
+function Install-AuroraTheme([switch]$PinsOnly) {
     $files = Get-ProfileFiles
     $patch = Get-JsonObject $files['Aurora.settings.json']
     $cli = Get-SeelenBinary 'slu.exe'
-    if (Test-Path -LiteralPath (Join-Path $seelenRoot 'toolbar_items.yml')) {
-        throw 'Start the updated Seelen UI once to migrate its old toolbar file, then retry.'
+    foreach ($legacy in @('toolbar_items.yml','seelenweg_items_v2.yml')) {
+        if (Test-Path -LiteralPath (Join-Path $seelenRoot $legacy)) {
+            throw 'Start the updated Seelen UI once to migrate its old files, then retry.'
+        }
     }
     if (-not $cli) { throw 'Seelen CLI missing. Install Seelen UI 2.8.11 or newer.' }
-    [void](Get-CurrentSeelenSettings)
-    Stop-Seelen
     $current = Get-CurrentSeelenSettings
-    Merge-Profile $current $patch
-    $json = ConvertTo-Json -InputObject $current -Depth 100 -WarningAction Stop
-    [void](Get-JsonObject $json)
-    # First snapshot survives retries. A per-run snapshot also protects later customizations.
-    Save-Files $seelenRoot $uiPaths $uiBackup
-    $previous = Join-Path $stateDirectory "before-update-$([guid]::NewGuid())"
-    Save-Files $seelenRoot $uiPaths $previous
-    try {
-        foreach ($key in $files.Keys) {
-            if ($key -like 'themes/*') { Write-TextFile (Join-Path $seelenRoot $key) $files[$key] }
+    $cssPath = Join-Path $seelenRoot $dockStyle
+    $toolbarPath = Join-Path $seelenRoot $barPath
+    $paths = $uiPaths
+    $dock = $null
+    if ($PinsOnly) {
+        if ($SkipPins) { throw 'SyncPins cannot be combined with -SkipPins.' }
+        if ($themeId -notin $current.activeThemes -or -not [IO.File]::Exists($cssPath) -or
+            -not $current.byWidget.'@seelen/weg'.enabled) {
+            throw 'Enable the Aurora dock first with -Mode FixAurora.'
         }
-        Write-TextFile (Join-Path $seelenRoot $barPath) $files['Aurora.toolbar.yml']
-        Write-TextFile $settingsFile $json
+        $dock = Get-WindowsDock
+        $paths = @($dockStyle, $barPath)
+    } elseif (-not $SkipPins) {
+        try { $dock = Get-WindowsDock }
+        catch { Write-Warning "Keeping existing dock layout. $($_.Exception.Message)" }
+    }
+    if ($dock) { $paths = @($paths) + $dockPath }
+    Stop-Seelen
+    if (-not $PinsOnly) {
+        $current = Get-CurrentSeelenSettings
+        Merge-Profile $current $patch
+        $json = ConvertTo-Json -InputObject $current -Depth 100 -WarningAction Stop
+        [void](Get-JsonObject $json)
+    }
+    # Keep the 0.2.0 snapshot format. The first dock import has its own backup.
+    Save-Files $seelenRoot $uiPaths $uiBackup
+    $pinBackup = Join-Path $stateDirectory 'pins-original'
+    if ($dock) { Save-Files $seelenRoot @($dockPath) $pinBackup }
+    $previous = Join-Path $stateDirectory "before-update-$([guid]::NewGuid())"
+    Save-Files $seelenRoot $paths $previous
+    try {
+        if ($dock) { Write-TextFile (Join-Path $seelenRoot $dockPath) $dock }
+        if ($PinsOnly) {
+            Write-TextFile $cssPath (Add-PinFilter ([IO.File]::ReadAllText($cssPath)))
+            if ([IO.File]::Exists($toolbarPath)) {
+                $bar = [IO.File]::ReadAllText($toolbarPath)
+                $clean = $bar -replace '(?m)^[ \t]*-[ \t]+["'']?@seelen/tb-quick-settings["'']?[ \t]*(?:\r?\n|$)', ''
+                if ($clean -cne $bar) {
+                    # A section whose only item was the settings button must still be a list.
+                    $clean = $clean -replace '(?m)^((?:left|center|right):)[ \t]*(?=\r?\n(?:[a-zA-Z]|\z)|\z)', '$1 []'
+                    Write-TextFile $toolbarPath $clean
+                }
+            }
+        } else {
+            # Dormant without imported IDs, including after RestorePins.
+            $files[$dockStyle] = Add-PinFilter $files[$dockStyle]
+            foreach ($key in $files.Keys) {
+                if ($key -like 'themes/*') { Write-TextFile (Join-Path $seelenRoot $key) $files[$key] }
+            }
+            Write-TextFile $toolbarPath $files['Aurora.toolbar.yml']
+            Write-TextFile $settingsFile $json
+        }
         Start-Seelen
         $theme = Join-Path $seelenRoot 'themes/aurora-glass'
         for ($i=0; $i -lt 25; $i++) {
@@ -180,6 +408,13 @@ function Install-AuroraTheme {
             if ($cmd.ExitCode -eq 0) {
                 Start-Sleep -Seconds 2
                 $check = Get-CurrentSeelenSettings
+                if ($dock -and -not [IO.File]::ReadAllText((Join-Path $seelenRoot $dockPath)).Contains('a0a021aa-')) {
+                    throw 'Seelen replaced the imported dock layout.'
+                }
+                if ($PinsOnly -and (Get-SeelenProcess) -and $themeId -in $check.activeThemes) {
+                    Write-Output "Windows pins imported. Dock backup: $pinBackup"
+                    return
+                }
                 $widgets = $check.byWidget
                 if ((Get-SeelenProcess) -and $themeId -in $check.activeThemes -and
                     $widgets.'@seelen/wallpaper-manager'.enabled -eq $false -and
@@ -196,7 +431,7 @@ function Install-AuroraTheme {
         $reason = $_.Exception.Message
         try {
             Stop-Seelen
-            Restore-Files $seelenRoot $uiPaths $previous
+            Restore-Files $seelenRoot $paths $previous
         } catch { throw "$reason Recovery incomplete: $($_.Exception.Message) Backup: $previous" }
         throw "$reason Previous files restored. Seelen UI left closed."
     }
@@ -204,12 +439,17 @@ function Install-AuroraTheme {
 function Undo-SeelenProfile([switch]$Exact) {
     if ($Exact -and -not [IO.Directory]::Exists($uiBackup)) { throw 'No saved Seelen UI profile.' }
     $hadProfile = [IO.Directory]::Exists($uiBackup)
-    if (-not $hadProfile -and -not (Test-Path -LiteralPath (Join-Path $seelenRoot 'themes/aurora-glass'))) {
+    $pinBackup = Join-Path $stateDirectory 'pins-original'
+    $hadPins = [IO.Directory]::Exists($pinBackup)
+    if (-not $hadPins -and -not $hadProfile -and -not (Test-Path -LiteralPath (Join-Path $seelenRoot 'themes/aurora-glass'))) {
         if ($themeId -notin (Get-CurrentSeelenSettings).activeThemes) { return }
     }
     Stop-Seelen
     $rescue = Join-Path $stateDirectory "before-restore-$([guid]::NewGuid())"
-    Save-Files $seelenRoot $uiPaths $rescue
+    $paths = $uiPaths
+    if ($hadPins) { $paths = @($paths) + $dockPath }
+    Save-Files $seelenRoot $paths $rescue
+    if ($hadPins) { Restore-Files $seelenRoot @($dockPath) $pinBackup }
     if ($hadProfile) { Restore-Files $seelenRoot $uiPaths $uiBackup }
     if (-not $Exact) { $current = Get-CurrentSeelenSettings }
     if (-not $Exact -and $themeId -in $current.activeThemes) {
@@ -219,6 +459,7 @@ function Undo-SeelenProfile([switch]$Exact) {
         Write-TextFile $settingsFile (ConvertTo-Json -InputObject $current -Depth 100 -WarningAction Stop)
         Write-Warning 'Legacy Aurora deactivated. Pre-0.2 Seelen settings were never backed up.'
     }
+    if ($hadPins) { [IO.Directory]::Move($pinBackup, "$rescue-pins") }
     if ($hadProfile) { [IO.Directory]::Move($uiBackup, "$rescue-original") }
     Write-Output "Seelen UI closed. Files from before this restore: $rescue"
 }
